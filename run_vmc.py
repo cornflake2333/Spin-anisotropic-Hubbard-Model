@@ -1,4 +1,4 @@
-"""Executable end-to-end VMC workflow for the 4x4 anisotropic Hubbard model."""
+"""Executable finite-size VMC workflow for the anisotropic Hubbard model."""
 
 from __future__ import annotations
 
@@ -59,6 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     ansatz = parser.add_argument_group("initial variational wavefunction")
+    ansatz.add_argument("--delta-s", type=float, default=0.0)
     ansatz.add_argument("--delta-d", type=float, default=0.4)
     ansatz.add_argument("--delta-px-up", type=float, default=0.2)
     ansatz.add_argument("--delta-py-up-imag", type=float, default=0.2)
@@ -131,6 +132,7 @@ def complex_json(value: complex) -> dict[str, float]:
 
 def parameters_json(parameters: VariationalParameters) -> dict[str, object]:
     return {
+        "delta_s": complex_json(parameters.delta_s),
         "delta_d": complex_json(parameters.delta_d),
         "delta_px_up": complex_json(parameters.delta_px_up),
         "delta_py_up": complex_json(parameters.delta_py_up),
@@ -176,6 +178,7 @@ def run_workflow(args: argparse.Namespace) -> dict[str, object]:
     )
     hamiltonian = SpinAnisotropicHubbardHamiltonian(lattice, model_parameters)
     parameters = VariationalParameters(
+        delta_s=complex(args.delta_s),
         delta_d=complex(args.delta_d),
         delta_px_up=complex(args.delta_px_up),
         delta_py_up=complex(0.0, args.delta_py_up_imag),
@@ -247,6 +250,7 @@ def run_workflow(args: argparse.Namespace) -> dict[str, object]:
     phase_analysis = analyze_pairing_phase(parameters)
     print("=== Optimized pairing phase ===")
     print(
+        f"s_gap={phase_analysis.s_gap:.8g}, "
         f"d_gap={phase_analysis.d_gap:.8g}, "
         f"p_gap={phase_analysis.p_gap:.8g}, "
         f"p_up={phase_analysis.p_gap_up:.8g}, "
@@ -325,6 +329,7 @@ def run_workflow(args: argparse.Namespace) -> dict[str, object]:
         "active_parameters": list(args.active),
         "initial_parameters": parameters_json(
             VariationalParameters(
+                delta_s=complex(args.delta_s),
                 delta_d=complex(args.delta_d),
                 delta_px_up=complex(args.delta_px_up),
                 delta_py_up=complex(0.0, args.delta_py_up_imag),
