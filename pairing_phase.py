@@ -1,4 +1,4 @@
-"""Diagnose d-wave and p-wave strengths in the optimized variational ansatz."""
+"""Diagnose s-, d-, and p-wave strengths in the optimized variational ansatz."""
 
 from __future__ import annotations
 
@@ -12,10 +12,12 @@ from sr_optimizer import VariationalParameters
 class PairingPhaseAnalysis:
     """Channel-resolved nearest-neighbour gap amplitudes and phase label."""
 
+    s_gap: float
     d_gap: float
     p_gap: float
     p_gap_up: float
     p_gap_down: float
+    s_weight: float
     d_weight: float
     p_weight: float
     p_over_d_ratio: float
@@ -91,16 +93,19 @@ def analyze_pairing_phase(
     if not 0.0 <= chirality_tolerance <= 1.0:
         raise ValueError("chirality_tolerance must lie in [0, 1]")
 
+    s_gap = float(abs(parameters.delta_s))
     d_gap = float(abs(parameters.delta_d))
     p_gap_up = _p_spin_gap(parameters.delta_px_up, parameters.delta_py_up)
     p_gap_down = _p_spin_gap(parameters.delta_px_down, parameters.delta_py_down)
     p_gap = math.sqrt((p_gap_up**2 + p_gap_down**2) / 2.0)
 
-    total_squared = d_gap**2 + p_gap**2
+    total_squared = s_gap**2 + d_gap**2 + p_gap**2
     if total_squared <= zero_tolerance**2:
+        s_weight = 0.0
         d_weight = 0.0
         p_weight = 0.0
     else:
+        s_weight = s_gap**2 / total_squared
         d_weight = d_gap**2 / total_squared
         p_weight = p_gap**2 / total_squared
 
@@ -109,33 +114,60 @@ def analyze_pairing_phase(
     else:
         ratio = p_gap / d_gap
 
-    larger = max(d_gap, p_gap)
-    smaller = min(d_gap, p_gap)
-    coexistence = (
-        larger > zero_tolerance
-        and smaller / larger >= coexistence_threshold
-    )
+    if s_gap <= zero_tolerance:
+        larger = max(d_gap, p_gap)
+        smaller = min(d_gap, p_gap)
+        coexistence = (
+            larger > zero_tolerance
+            and smaller / larger >= coexistence_threshold
+        )
 
-    if larger <= zero_tolerance:
-        dominant_phase = "normal/no-pairing"
-    elif d_gap <= zero_tolerance:
-        dominant_phase = "p-wave"
-    elif p_gap <= zero_tolerance:
-        dominant_phase = "d-wave"
-    elif abs(d_gap - p_gap) / larger <= balance_tolerance:
-        dominant_phase = "mixed p+d (balanced)"
-    elif d_gap > p_gap:
-        dominant_phase = (
-            "d-wave dominant with p-wave coexistence"
-            if coexistence
-            else "d-wave dominant"
-        )
+        if larger <= zero_tolerance:
+            dominant_phase = "normal/no-pairing"
+        elif d_gap <= zero_tolerance:
+            dominant_phase = "p-wave"
+        elif p_gap <= zero_tolerance:
+            dominant_phase = "d-wave"
+        elif abs(d_gap - p_gap) / larger <= balance_tolerance:
+            dominant_phase = "mixed p+d (balanced)"
+        elif d_gap > p_gap:
+            dominant_phase = (
+                "d-wave dominant with p-wave coexistence"
+                if coexistence
+                else "d-wave dominant"
+            )
+        else:
+            dominant_phase = (
+                "p-wave dominant with d-wave coexistence"
+                if coexistence
+                else "p-wave dominant"
+            )
     else:
-        dominant_phase = (
-            "p-wave dominant with d-wave coexistence"
-            if coexistence
-            else "p-wave dominant"
-        )
+        amplitudes = {"s-wave": s_gap, "d-wave": d_gap, "p-wave": p_gap}
+        ordered = sorted(amplitudes.items(), key=lambda item: item[1], reverse=True)
+        leading_name, leading_value = ordered[0]
+        active_secondary = [
+            name
+            for name, value in ordered[1:]
+            if value > zero_tolerance
+            and value / leading_value >= coexistence_threshold
+        ]
+        coexistence = bool(active_secondary)
+        second_name, second_value = ordered[1]
+        if leading_value <= zero_tolerance:
+            dominant_phase = "normal/no-pairing"
+        elif second_value <= zero_tolerance:
+            dominant_phase = leading_name
+        elif abs(leading_value - second_value) / leading_value <= balance_tolerance:
+            dominant_phase = (
+                f"mixed {leading_name.removesuffix('-wave')}+"
+                f"{second_name.removesuffix('-wave')} (balanced)"
+            )
+        elif coexistence:
+            companions = "+".join(name for name in active_secondary)
+            dominant_phase = f"{leading_name} dominant with {companions} coexistence"
+        else:
+            dominant_phase = f"{leading_name} dominant"
 
     chirality_up = _normalized_chirality(
         parameters.delta_px_up, parameters.delta_py_up, zero_tolerance
@@ -152,10 +184,12 @@ def analyze_pairing_phase(
         chirality_tolerance,
     )
     return PairingPhaseAnalysis(
+        s_gap=s_gap,
         d_gap=d_gap,
         p_gap=p_gap,
         p_gap_up=p_gap_up,
         p_gap_down=p_gap_down,
+        s_weight=s_weight,
         d_weight=d_weight,
         p_weight=p_weight,
         p_over_d_ratio=ratio,

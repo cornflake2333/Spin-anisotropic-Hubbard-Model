@@ -1,367 +1,748 @@
-# 自旋各向异性扩展 Hubbard 模型 VMC：使用文档
+# 自旋各向异性 Hubbard 模型 VMC：完整使用文档
 
-## 1. 项目用途与适用范围
+本文档对应 `vmc_project` 当前代码，面向 Windows PowerShell 用户；Linux/macOS 用户只需将路径分隔符和续行符改为本平台写法。所有示例默认从工作区根目录运行：
 
-本项目用固定粒子数的变分蒙特卡洛（VMC）计算二维正方晶格上的自旋各向异性扩展 Hubbard 模型。实现包括：
+```text
+C:\Users\Lenovo\workspace
+```
 
-- 具有 PBC/APBC 可选边界条件的正方晶格；
-- 自旋与方向交叉各向异性的最近邻跃迁、次近邻跃迁 `t_prime`、排斥 Hubbard 相互作用 `U`、同自旋最近邻吸引 `V`；
-- 数目投影的 Pfaffian 配对态，包含自旋单态 d 波和等自旋三重态 p 波；
-- 密度 Jastrow 因子，以及有限 `U` 时的软 Gutzwiller 因子；
-- 固定粒子数 Metropolis 采样、逐个 Fock 构型的 local energy；
-- 随机重构（SR）变分优化，SR 线性方程由共轭梯度（CG）法求解；
-- d/p 能隙、helical/chiral p 波结构的诊断；
-- U–V 相图扫描、逐点检查点保存和相边界 d/p 多初态重优化。
+## 1. 项目介绍
 
-本代码用于有限尺寸变分研究与方法验证。有限采样、有限系统尺寸和有限变分基都会影响相边界；因此相图中的标签是**该变分基内的数值诊断结果**，不应直接当作热力学极限中的严格相变结论。
+本项目研究二维正方晶格上的自旋各向异性 Hubbard/扩展 Hubbard 模型。计算采用有限尺寸、固定粒子数的变分蒙特卡洛方法，主要目标是比较 onsite s 波、自旋单态 d 波和等自旋三重态 p 波配对，并计算能量、实空间关联、有效配对动量分布、有限尺寸结构因子和 U–V 相图。
 
-## 2. 模型约定
+项目包括以下能力：
 
-哈密顿量采用
+- 构造带 PBC/APBC 边界相位的正方晶格；
+- 构造自旋与方向交叉各向异性的动能矩阵；
+- 支持 onsite `U`、同自旋最近邻吸引 `V` 和次近邻跃迁 `t_prime`；
+- 构造数目投影的 s+p+d Pfaffian 配对态；
+- 叠加密度 Jastrow 和可选软 Gutzwiller 因子；
+- 用固定 `N_up,N_down` 的 Metropolis 链采样；
+- 对每个采样 Fock 构型计算 local energy；
+- 用随机重构（SR）优化变分参数，并用共轭梯度（CG）求解 SR 方程；
+- 计算完整四点关联、Wick 背景和 vertex-subtracted 有效关联；
+- 计算有效配对动量分布、配对结构因子和有限尺寸序参量；
+- 扫描 U–V 网格，并在相边界进行 d/p/混合多初态能量比较。
+
+这是一套研究型参考实现。当前 Pfaffian 比值通过重新计算受限 Pfaffian 获得，没有实现低秩 Pfaffian 快速更新，因此 10×10 以上的高统计量运行可能很慢。动态响应函数、解析延拓、拓扑不变量和热力学极限外推不是自动主流程的一部分。
+
+## 2. 物理模型与符号约定
+
+代码实现的哈密顿量为
 
 \[
-H = H_{\mathrm{kin}} + U\sum_i n_{i\uparrow}n_{i\downarrow}
- - V\sum_{\langle ij\rangle,\sigma}n_{i\sigma}n_{j\sigma}
- - \mu\sum_{i,\sigma}n_{i\sigma}.
+\begin{aligned}
+H={}&-\sum_i\big[t\,c^\dagger_{i\uparrow}c_{i+\hat x,\uparrow}
++\alpha t\,c^\dagger_{i\uparrow}c_{i+\hat y,\uparrow}\\
+&+\alpha t\,c^\dagger_{i\downarrow}c_{i+\hat x,\downarrow}
++t\,c^\dagger_{i\downarrow}c_{i+\hat y,\downarrow}+\mathrm{h.c.}\big]\\
+&-t'\sum_{\langle\!\langle ij\rangle\!\rangle,\sigma}
+\eta_{ij}(c^\dagger_{i\sigma}c_{j\sigma}+\mathrm{h.c.})\\
+&+U\sum_i n_{i\uparrow}n_{i\downarrow}
+-V\sum_{\langle ij\rangle,\sigma}n_{i\sigma}n_{j\sigma}
+-\mu\sum_{i,\sigma}n_{i\sigma}.
+\end{aligned}
 \]
 
-其中正的 `U` 表示 onsite 排斥，正的 `V` 表示同自旋最近邻密度吸引。最近邻跃迁的自旋各向异性定义为
+必须注意以下符号：
+
+- `U > 0` 表示 onsite 排斥，`U < 0` 表示 onsite 吸引。
+- 如果文字中说“吸引势大小为 1.5”，命令中应写 `--U -1.5`。
+- 因为哈密顿量中是 `-V`，所以 `V > 0` 表示同自旋最近邻吸引。
+- 非扩展 Hubbard 模型是 `t_prime=0` 且 `V=0`，但保留最近邻跃迁和 onsite `U`。
+- `alpha=1` 恢复自旋无关的各向同性最近邻跃迁；`alpha<1` 产生交叉型准一维倾向。
+- APBC 跨边界跃迁乘以 `-1`；PBC 跨边界跃迁乘以 `+1`。
+
+### 2.1 粒子数、填充和掺杂
+
+主 VMC 流程固定 `N_up` 和 `N_down`：
 
 \[
-t_{\uparrow x}=t,\qquad t_{\uparrow y}=\alpha t,
+n=\frac{N_\uparrow+N_\downarrow}{L_xL_y},\qquad
+\delta=1-n.
 \]
+
+例如 10×10、空穴掺杂 0.2、自旋平衡时：
+
+```text
+N_up = 40, N_down = 40, n = 0.8, delta = 0.2
+```
+
+固定粒子数下，物理 `--mu` 只增加常数 `-mu*(N_up+N_down)`，不会改变一次运行的填充。要改变填充，必须修改 `--n-up` 和 `--n-down`。`--bdg-mu` 则是辅助 BdG/Pfaffian 核中的变分化学势，会改变波函数，通常应参加 SR 优化。
+
+纯 Pfaffian 态要求总粒子数为偶数。目标掺杂若不能对应整数且自旋平衡的粒子数，需要改变晶格尺寸或接受最接近的可实现掺杂。
+
+## 3. 变分波函数
+
+基本波函数为数目投影的 Pfaffian-Jastrow 态：
+
 \[
-t_{\downarrow x}=\alpha t,\qquad t_{\downarrow y}=t.
+\Psi(C)=\operatorname{Pf}[F_C]
+\exp\left[-\frac12\sum_{i\ne j}v_{ij}(n_i-n_0)(n_j-n_0)\right].
 \]
 
-次近邻对角跃迁 `t_prime` 不区分自旋。跨越 APBC 边界的跃迁乘以 -1，相当于该方向插入反周期边界扭转。
+配对核包含：
 
-### 固定粒子数与化学势
+- `delta_s`：onsite 上下自旋单态 s 波；
+- `delta_d`：最近邻 \(d_{x^2-y^2}\) 单态，x/y 键符号相反；
+- `delta_px_up`, `delta_py_up`：上自旋等自旋三重态；
+- `delta_px_down`, `delta_py_down`：下自旋等自旋三重态；
+- `bdg_mu`：生成长程 Thouless/Pfaffian 核的变分化学势；
+- `jastrow_v_nn`, `jastrow_v_nnn`：最近邻和次近邻密度 Jastrow 参数。
 
-所有 VMC 主流程均在固定 `(N_up, N_down)` 的 Fock 空间中采样。因此物理哈密顿量中的 `--mu` 对同一粒子数扇区只产生常数能量位移，并**不会在一次固定 N 运行内改变填充数**。填充数由 `--n-up`、`--n-down`（或相图脚本的 `--doping`）控制。
+Gutzwiller 版本再乘以
 
-`--bdg-mu` 是配对 Pfaffian/BdG 核中的**变分参数**，与物理哈密顿量的 `--mu` 不同；它会改变试探波函数，应保留在 SR 优化中。
+\[
+\exp[-gD(C)],\qquad D(C)=\sum_i n_{i\uparrow}n_{i\downarrow}.
+\]
 
-## 3. 目录结构
+其中 `gutzwiller_g=0` 回到无 Gutzwiller 的状态。对排斥 `U`，正的 `g` 抑制双占据；对 onsite 吸引模型通常不应机械地加入正 `g`，因为它会压制物理上受吸引增强的 doublon。
+
+### 3.1 helical/chiral 初态
+
+命令行用 `--delta-py-up-imag` 和 `--delta-py-down-imag` 指定 pᵧ 的虚部。常用 helical 种子是：
+
+```text
+up:   px + i py
+down: px - i py
+```
+
+即两个自旋扇区 chirality 相反。输出中的 `p_structure` 仅由优化后的变分参数判定；它不等同于已经证明了拓扑边界态或动力学响应中的 helical/chiral 特征。
+
+## 4. 项目目录
 
 ```text
 workspace/
-├─ vmc_project/                 # 本项目源码与本文档
-│  ├─ square_lattice.py          # 晶格、键和 PBC/APBC 相位
-│  ├─ spin_anisotropic_hubbard.py# 哈密顿量与 Fock 跳迁
-│  ├─ pfaffian_wavefunction.py   # d+p Pfaffian、Jastrow
-│  ├─ gutzwiller_wavefunction.py # exp[-gD] 软 Gutzwiller 因子
-│  ├─ metropolis_sampler.py      # 固定 N Metropolis 采样
-│  ├─ local_energy.py            # local energy 求值
-│  ├─ sr_optimizer.py            # SR 与 CG 求解器
-│  ├─ pairing_phase.py           # d/p、helical/chiral 诊断
-│  ├─ gutzwiller_vmc.py          # Gutzwiller VMC 优化封装
-│  ├─ run_vmc.py                 # 通用单点 VMC 入口
-│  ├─ run_gutzwiller_vmc.py      # 强耦合单点 Gutzwiller 入口
-│  ├─ scan_uv_phase_diagram.py   # 旧版 Jastrow d+p 相图扫描
-│  ├─ scan_uv_gutzwiller_multistart.py # 推荐的 Gutzwiller 相图扫描
-│  └─ requirements-vmc.txt       # 依赖清单
-└─ tests/                        # 自动化单元测试
+├─ vmc_project/
+│  ├─ square_lattice.py                 # 晶格、键、PBC/APBC 相位
+│  ├─ spin_anisotropic_hubbard.py       # 哈密顿量与 Fock 跃迁
+│  ├─ pfaffian_wavefunction.py          # s+p+d Pfaffian 与 Jastrow
+│  ├─ gutzwiller_wavefunction.py        # 软 Gutzwiller 因子
+│  ├─ metropolis_sampler.py             # 固定粒子数 Metropolis
+│  ├─ local_energy.py                   # local energy 与固定扇区遍历
+│  ├─ sr_optimizer.py                   # SR、有限差分导数与 CG
+│  ├─ pairing_phase.py                  # s/d/p 幅度和 p chirality 分类
+│  ├─ run_vmc.py                        # 通用单点入口
+│  ├─ run_gutzwiller_vmc.py             # 强耦合 d+p Gutzwiller 入口
+│  ├─ build_finite_size_hamiltonians.py # 多尺寸一体矩阵构建
+│  ├─ calculate_sp_pair_correlations.py # 推荐的 s/px/py 有效关联
+│  ├─ calculate_p_wave_correlation.py   # 旧版完整 p 波等时关联
+│  ├─ calculate_effective_pair_momentum.py
+│  ├─ measure_finite_size_pairing.py
+│  ├─ scan_uv_phase_diagram.py
+│  ├─ scan_uv_gutzwiller_multistart.py
+│  └─ requirements-vmc.txt
+└─ tests/                               # 自动测试与小系统验证
 ```
 
-下文所有命令均假定当前目录是 `workspace` 根目录。
+## 5. 安装
 
-## 4. 安装与环境检查
+### 5.1 创建环境
 
-项目需要 Python 3.10 或更高版本，以及 NumPy 和 Matplotlib。
+PowerShell：
 
 ```powershell
-python -m pip install -r vmc_project/requirements-vmc.txt
-python -m unittest discover -s tests -t . -v
+Set-Location C:\Users\Lenovo\workspace
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r vmc_project\requirements-vmc.txt
 ```
 
-第二条命令应通过所有自动测试。若只想确认命令行参数是否可用：
+如果 PowerShell 阻止激活脚本，可只对当前窗口临时放行：
 
 ```powershell
-python vmc_project/run_vmc.py --help
-python vmc_project/run_gutzwiller_vmc.py --help
-python vmc_project/scan_uv_gutzwiller_multistart.py --help
+Set-ExecutionPolicy -Scope Process Bypass
+.\.venv\Scripts\Activate.ps1
 ```
 
-## 5. 变分波函数
+若 `python` 不可识别，尝试 `py -3`，或使用 Python 安装目录下 `python.exe` 的完整路径。
 
-基本试探态是数目投影的 Pfaffian–Jastrow 波函数：
+核心计算需要 NumPy。Matplotlib 用于 PNG/PDF 绘图；`calculate_sp_pair_correlations.py` 在 Matplotlib 不可用时会自动生成 SVG。有效动量分布的无 Matplotlib 后备绘图需要 Pillow：
+
+```powershell
+python -m pip install pillow
+```
+
+### 5.2 检查环境
+
+```powershell
+python --version
+python -c "import numpy; print('NumPy', numpy.__version__)"
+python -c "import matplotlib; print('Matplotlib', matplotlib.__version__)"
+```
+
+### 5.3 运行测试
+
+测试模块按源码目录中的顶层导入方式组织，因此推荐从 `vmc_project` 目录运行发现：
+
+```powershell
+Push-Location vmc_project
+python -m unittest discover -s ..\tests -p "test_*.py" -v
+Pop-Location
+```
+
+输出应以 `OK` 结束。没有 Matplotlib 时，绘图测试可能显示 `skipped`，不影响核心数值测试。
+
+## 6. 总体工作流
+
+```mermaid
+flowchart TD
+    A["输入 Lx, Ly, 边界, N_up, N_down, t, alpha, t', U, V"] --> B["构造晶格与自旋分辨哈密顿量"]
+    B --> C["构造 s+p+d Pfaffian + Jastrow (+ Gutzwiller)"]
+    C --> D["固定粒子数 Metropolis 热化与采样"]
+    D --> E["逐构型计算 local energy 与对数导数"]
+    E --> F["构造 SR 协方差矩阵和能量梯度"]
+    F --> G["CG 求解 SR 方程并限制更新步长"]
+    G --> H{"达到迭代数或收敛?"}
+    H -- "否" --> D
+    H -- "是" --> I["最终独立采样并保存优化 JSON"]
+    I --> J["s/p 实空间关联"]
+    I --> K["有效配对动量分布"]
+    I --> L["多尺寸结构因子/序参量"]
+    I --> M["U-V 扫描与相分类"]
+```
+
+local energy 定义为
 
 \[
-\Psi(C)=\exp[J(C)]\operatorname{Pf}[F_C].
+E_{\mathrm{loc}}(C)=\frac{(H\Psi)(C)}{\Psi(C)}
+=E_{\mathrm{diag}}(C)+\sum_{C'}H_{CC'}\frac{\Psi(C')}{\Psi(C)}.
 \]
 
-有限 `U` 的 Gutzwiller 版本为
+主流程只在 Metropolis 采样到的构型上求值。`LocalEnergyEvaluator.iter_fixed_sector_energies` 可以遍历小系统固定粒子数 Fock 空间，但默认阻止超过 1,000,000 个构型的误操作。
 
-\[
-\Psi_G(C)=\exp[-gD(C)]\exp[J(C)]\operatorname{Pf}[F_C],
-\]
+## 7. 三分钟自检
 
-其中 `D(C)` 是构型 `C` 的双占据数。`g=0` 回到无 Gutzwiller 投影的状态；对排斥 Hubbard 模型，`g>0` 会抑制双占据，`g → ∞` 对应完全禁止双占据的极限。代码在更新后将被优化的 `g` 限制为非负。
-
-配对核的主要参数为：
-
-| 参数 | 含义 |
-| --- | --- |
-| `delta_d` | 最近邻自旋单态 d 波配对幅度 |
-| `delta_px_up`, `delta_py_up` | 上自旋等自旋三重态 p 波分量 |
-| `delta_px_down`, `delta_py_down` | 下自旋等自旋三重态 p 波分量 |
-| `bdg_mu` | BdG/Pfaffian 核的变分化学势 |
-| `jastrow_v_nn`, `jastrow_v_nnn` | 最近邻、次近邻密度 Jastrow 参数 |
-| `gutzwiller_g` | onsite Gutzwiller 软投影强度 |
-
-默认 p 波初态选择相反的上下自旋 chirality：`p_x + i p_y` 与 `p_x - i p_y`，即 helical p 波种子。优化允许这些实/虚分量在被激活的参数子空间内改变。
-
-## 6. 最快的自检运行
-
-`--quick` 会压低 SR 迭代次数、热化步数和采样数，只用于检查环境、输入参数和流程是否连通；不能用于可靠估计能量或判断相。
+`--quick` 只检查流程是否能运行，不应用于相判定：
 
 ```powershell
-python vmc_project/run_vmc.py --quick --output quick_vmc.json
-python vmc_project/run_gutzwiller_vmc.py --quick --output quick_gutzwiller.json
-python vmc_project/scan_uv_gutzwiller_multistart.py --quick --u-max 0.2 --v-max 0.1 --output-dir quick_uv
+python vmc_project\run_vmc.py `
+  --quick `
+  --output results\quick_vmc.json
 ```
 
-请检查控制台中的接受率、最终能量和 `results written to` 信息。通常接受率过低或接近 1 都意味着提议移动/采样设置需要进一步诊断；快速模式不应用于此类诊断的最终判断。
+成功时控制台应出现：
 
-## 7. 单点 Pfaffian–Jastrow VMC
+- `CG ... converged`；
+- 最终能量和接受率；
+- `results written to: ...`。
 
-`run_vmc.py` 是通用的单点流程。默认晶格为 4×4，默认粒子数为 `N_up=N_down=4`，默认 `g=0`。虽然脚本可接受 `--gutzwiller-g`，其默认活动 SR 参数集不包含 `gutzwiller_g`；如需优化它，请明确加入 `--active` 列表，或直接使用下一节的强耦合入口。
+只输入脚本文件名不会自动启动；必须在终端中用 Python 解释器运行。PowerShell 续行符是反引号 `` ` ``，它必须是该行最后一个字符，后面不能有空格。
 
-一个典型例子：
+## 8. 构建多尺寸哈密顿量
+
+默认构建 8×8、12×12、16×16、20×20：
 
 ```powershell
-python vmc_project/run_vmc.py `
-  --lx 4 --ly 4 --bc-x APBC --bc-y PBC `
-  --n-up 4 --n-down 4 `
-  --t 1.0 --alpha 0.8 --t-prime -0.2 --U 4.0 --V 0.6 `
-  --iterations 8 --sr-samples 2000 `
-  --final-samples 5000 --final-thermalization-sweeps 500 `
-  --output results/single_point.json
+python vmc_project\build_finite_size_hamiltonians.py `
+  --sizes 8 12 16 20 `
+  --bc-x APBC --bc-y PBC `
+  --t 1 --alpha 0.5 --t-prime -0.2 `
+  --U 3 --V 0.3 `
+  --output-dir results\hamiltonians
 ```
 
-若需要让这个入口同时优化 Gutzwiller 参数，显式指定完整活动集，例如：
+非扩展 Hubbard 模型：
 
 ```powershell
-python vmc_project/run_vmc.py --gutzwiller-g 1.0 `
-  --active delta_d_real delta_px_up_real delta_py_up_imag `
-           delta_px_down_real delta_py_down_imag bdg_mu `
-           jastrow_v_nn jastrow_v_nnn gutzwiller_g
+python vmc_project\build_finite_size_hamiltonians.py `
+  --sizes 8 12 16 20 `
+  --onsite-only `
+  --t 1 --alpha 0.5 --U -3 `
+  --output-dir results\onsite_only
 ```
 
-### `run_vmc.py` 的常用选项
-
-| 选项 | 默认值 | 作用 |
-| --- | ---: | --- |
-| `--lx`, `--ly` | 4, 4 | 晶格线性尺寸；每个均至少为 2 |
-| `--bc-x`, `--bc-y` | APBC, PBC | x/y 方向边界条件，取 `PBC` 或 `APBC` |
-| `--n-up`, `--n-down` | 4, 4 | 固定自旋粒子数；总粒子数须为偶数 |
-| `--t`, `--alpha`, `--t-prime` | 1, 0.8, -0.2 | 动能参数 |
-| `--U`, `--V`, `--mu` | 4, 1, 0 | 相互作用和物理化学势 |
-| `--delta-*`, `--bdg-mu` | 见 `--help` | 初始配对态参数 |
-| `--jastrow-v-nn`, `--jastrow-v-nnn` | 0.15, 0.05 | 初始 Jastrow 参数 |
-| `--iterations` | 5 | SR 优化步数 |
-| `--sr-samples` | 500 | 每个 SR 步用于估计协方差和梯度的样本数 |
-| `--final-samples` | 1000 | 优化结束后的独立测量样本数 |
-| `--seed` | 2026 | 随机数种子 |
-
-## 8. 强耦合 Gutzwiller–Pfaffian VMC
-
-`run_gutzwiller_vmc.py` 专用于有限 `U` 的 d+p Pfaffian–Jastrow–Gutzwiller 波函数。该入口默认 `g=1.5`，且 SR 默认活动集包含 `gutzwiller_g`，适合强耦合或需要显式抑制双占据的计算。
-
-```powershell
-python vmc_project/run_gutzwiller_vmc.py `
-  --lx 4 --ly 4 --n-up 8 --n-down 8 `
-  --U 6.0 --V 0.8 --gutzwiller-g 1.2 `
-  --iterations 12 --sr-samples 3000 `
-  --final-samples 10000 --output results/gutzwiller_U6_V08.json
-```
-
-建议先用多个不同的 d/p 初值重复运行，再比较独立末态测量的能量及其误差，而不是仅按一次 SR 轨迹末点决定基态。
-
-## 9. 推荐的 U–V 相图流程
-
-`scan_uv_gutzwiller_multistart.py` 是推荐入口。它扫描默认网格：
-
-\[
-U=0,0.2,\ldots,4.0,\qquad V=0,0.1,\ldots,1.0,
-\]
-
-共 21×11=231 个点。默认使用 5×4 晶格、`doping=0.2`、`N_up=N_down=8`，因而总电子数 16，空穴掺杂恰好为 0.2。
-
-### 重要的 V=0 规则
-
-对 `V=0` 的所有点，脚本会：
-
-1. 将 p 波 Pfaffian 参数严格设为零；
-2. 从 SR 活动参数列表移除全部 p 波坐标；
-3. 仅在 d 波、Jastrow、`bdg_mu` 与 `gutzwiller_g` 子空间内优化。
-
-因此，`V=0` 行的 `p_gap` 必须是 `0.0`。对 `V>0`，脚本使用完整 d+p+Jastrow+Gutzwiller 变分态。
-
-### 启动、断点续算和仅重绘
-
-正式扫描建议将输出写入新的目录：
-
-```powershell
-python vmc_project/scan_uv_gutzwiller_multistart.py `
-  --output-dir uv_gutzwiller_run_01
-```
-
-被中断后，在**相同网格、相同参数约定**下恢复：
-
-```powershell
-python vmc_project/scan_uv_gutzwiller_multistart.py `
-  --output-dir uv_gutzwiller_run_01 --resume
-```
-
-若 CSV 已完成，只重新生成 PNG/PDF：
-
-```powershell
-python vmc_project/scan_uv_gutzwiller_multistart.py `
-  --output-dir uv_gutzwiller_run_01 --plot-only
-```
-
-不要对不同晶格、不同掺杂或不同网格复用同一个 `--resume` 输出目录，否则已有检查点与新运行的物理设置不再匹配。
-
-### 相边界的多初态优化
-
-初步扫描完成后，程序会选出以下 `V>0` 点：
-
-- 相邻网格点的粗略 d/p 家族发生改变的点；
-- d、p 能隙较为接近的混合点。
-
-每个候选点会从三种初态分别优化：上一次优化得到的混合态、纯 d 初态、纯 p 初态。程序以三者独立末态采样的最低平均能量作为最终结果，并记录：
-
-| 字段 | 含义 |
-| --- | --- |
-| `selection_source` | 获选的初态，`mixed_start`、`d_start` 或 `p_start` |
-| `multistart_resolved` | 该点是否经过多初态比较 |
-| `energy_margin` | 最低和次低候选能量的差 |
-| `combined_standard_error` | 两个候选能量误差的平方和开方 |
-| `selection_ambiguous` | 若能量差不大于联合误差则为 `True` |
-
-`selection_ambiguous=True` 意味着当前采样精度不足以可靠地区分这两个变分极小值；应增加 `--boundary-final-samples` 和 SR 样本数后再判断，而不是把标签视为确定边界。
-
-### 扫描参数
-
-| 选项 | 默认值 | 含义 |
-| --- | ---: | --- |
-| `--u-min/max/step` | 0/4/0.2 | U 网格 |
-| `--v-min/max/step` | 0/1/0.1 | V 网格 |
-| `--iterations`, `--sr-samples` | 4, 300 | 初步扫描的 SR 设置 |
-| `--final-samples` | 500 | 初步扫描的最终测量样本数 |
-| `--boundary-iterations` | 6 | 边界候选点每个初态的 SR 步数 |
-| `--boundary-sr-samples` | 600 | 边界优化每个 SR 步的样本数 |
-| `--boundary-final-samples` | 1000 | 边界候选态的独立测量样本数 |
-| `--[no-]boundary-multistart` | 开启 | 开关边界多初态阶段 |
-| `--quick` | 关闭 | 将设置压低为流程自检规模 |
-
-边界多初态阶段通常显著增加运行时间；正式相图建议先完成一个小网格或 `--quick` 自检，再进行完整扫描。
-
-### 扫描输出
-
-`--output-dir` 下会生成：
+`--onsite-only` 强制 `t_prime=0,V=0`。脚本保存的是上、下自旋的一体跃迁矩阵和参数摘要，不会物化指数维度的完整多体哈密顿量。输出包括：
 
 ```text
-uv_preliminary.csv          # 每个网格点初步优化后的检查点
-uv_boundary_candidates.csv  # 边界点 d/p/混合三种初态的所有候选结果
-uv_scan.csv                 # 最终选中的每个 U,V 点
-uv_phase_diagram.png        # 相图 PNG
-uv_phase_diagram.pdf        # 相图 PDF
-uv_scan_config.json         # 晶格、模型、网格和采样配置记录
+hamiltonian_8x8.npz
+hamiltonian_12x12.npz
+...
+hamiltonian_summary.json
 ```
 
-`uv_scan.csv` 中的关键列包括：
+不需要矩阵文件时使用 `--no-save-matrices`。
 
-- `energy`、`energy_per_site`、`energy_standard_error`：最终独立测量能量及误差；
-- `mean_double_occupancy`：每格平均双占据；
-- `d_gap`、`p_gap`、`p_over_d_ratio`：d/p 配对幅度及相对强度；
-- `dominant_phase`、`coexistence`：相标签；
-- `p_structure`、`chirality_up`、`chirality_down`：p 波内部结构；
-- `gutzwiller_g`、`jastrow_v_nn`、`jastrow_v_nnn`：优化后的关联因子参数。
+## 9. 单点 Pfaffian-Jastrow VMC
 
-旧版 [scan_uv_phase_diagram.py](scan_uv_phase_diagram.py) 保留用于没有 Gutzwiller 和边界多初态的 Jastrow d+p 扫描；新的物理结论应优先采用本节的推荐脚本。
+`run_vmc.py` 是最通用的单点入口。
 
-## 10. d/p 相与 p 波结构的解读
+### 9.1 非扩展吸引 Hubbard：s+pₓ+pᵧ
 
-程序定义
+下面命令对应 10×10、掺杂 0.2、`U=-1.5`、`alpha=0.2`：
+
+```powershell
+python vmc_project\run_vmc.py `
+  --lx 10 --ly 10 --bc-x APBC --bc-y PBC `
+  --n-up 40 --n-down 40 `
+  --t 1 --alpha 0.2 --t-prime 0 --U -1.5 --V 0 --mu 0 `
+  --delta-s 0.30 --delta-d 0 `
+  --delta-px-up 0.05 --delta-py-up-imag 0.02 `
+  --delta-px-down 0.02 --delta-py-down-imag -0.05 `
+  --bdg-mu -0.4 --jastrow-v-nn 0.04 --jastrow-v-nnn 0.02 `
+  --active delta_s_real delta_px_up_real delta_py_up_imag `
+           delta_px_down_real delta_py_down_imag bdg_mu `
+           jastrow_v_nn jastrow_v_nnn `
+  --iterations 6 --sr-samples 100 `
+  --thermalization-sweeps 35 --sweeps-between-samples 2 `
+  --final-samples 200 --final-thermalization-sweeps 80 `
+  --seed 1520025 `
+  --output results\u1p5_alpha02.json
+```
+
+非常重要：一旦显式提供 `--active`，它会替换默认活动参数列表。遗漏的参数即使初值非零也不会被 SR 更新。默认列表包含 d/p/Jastrow/BdG 参数，但不包含 `delta_s_real`；做 s 波优化时必须显式加入它。
+
+### 9.2 纯 s 波基底
+
+```powershell
+python vmc_project\run_vmc.py `
+  --lx 10 --ly 10 --n-up 40 --n-down 40 `
+  --alpha 0.5 --t-prime 0 --U -1 --V 0 `
+  --delta-s 0.25 --delta-d 0 `
+  --delta-px-up 0 --delta-py-up-imag 0 `
+  --delta-px-down 0 --delta-py-down-imag 0 `
+  --active delta_s_real bdg_mu jastrow_v_nn jastrow_v_nnn `
+  --iterations 8 --sr-samples 300 `
+  --final-samples 1000 `
+  --output results\s_only.json
+```
+
+### 9.3 d+p 排斥/扩展模型
+
+```powershell
+python vmc_project\run_vmc.py `
+  --lx 10 --ly 10 --n-up 44 --n-down 44 `
+  --t 1 --alpha 0.5 --t-prime 0 --U 3 --V 0.3 `
+  --delta-s 0 --delta-d 0.30 `
+  --delta-px-up 0.08 --delta-py-up-imag 0.05 `
+  --delta-px-down 0.05 --delta-py-down-imag -0.08 `
+  --iterations 8 --sr-samples 500 `
+  --final-samples 2000 `
+  --output results\dp_U3_V03.json
+```
+
+10×10 上 `N_up=N_down=44` 对应填充 0.88、空穴掺杂 0.12，并非精确 0.125。固定粒子数计算必须报告实际掺杂。
+
+### 9.4 常用参数默认值
+
+| 参数 | 默认值 | 含义 |
+| --- | ---: | --- |
+| `lx, ly` | 4, 4 | 晶格尺寸 |
+| `bc_x, bc_y` | APBC, PBC | 边界条件 |
+| `n_up, n_down` | 4, 4 | 固定粒子数 |
+| `t, alpha, t_prime` | 1, 0.8, -0.2 | 动能参数 |
+| `U, V, mu` | 4, 1, 0 | 相互作用和物理化学势 |
+| `iterations` | 5 | SR 轮数 |
+| `sr_samples` | 500 | 每轮 SR 样本数 |
+| `thermalization_sweeps` | 100 | 每轮热化 sweeps |
+| `sweeps_between_samples` | 2 | 样本间 sweeps |
+| `learning_rate` | 0.03 | SR 步长 |
+| `diagonal_shift` | 0.01 | SR 正则化 |
+| `max_update_norm` | 0.1 | 单轮更新范数上限 |
+| `final_samples` | 1000 | 最终测量样本数 |
+
+一个 sweep 默认尝试 `N_up+N_down` 次全局单粒子移动。
+
+### 9.5 继续精化一个点
+
+`run_vmc.py` 没有自动 `--resume`。继续优化时，从旧 JSON 的 `optimized_parameters` 读取数值，作为新命令的初值，并使用新输出文件和新种子。PowerShell 查看结果：
+
+```powershell
+$r = Get-Content results\u1p5_alpha02.json -Raw | ConvertFrom-Json
+$r.optimized_parameters | Format-List
+$r.pairing_phase | Format-List
+$r.final | Select-Object energy, energy_per_site, energy_standard_error, `
+  acceptance_rate, mean_double_occupancy
+```
+
+判断收敛不能只看最后一轮能量最低。还应检查 `sr_history` 中：
+
+- 参数是否趋于稳定；
+- `update_norm` 是否变小；
+- CG 是否收敛；
+- 多轮能量差是否超过统计误差；
+- 不同种子/初态是否到达相同能量盆地。
+
+## 10. 强耦合 Gutzwiller VMC
+
+`run_gutzwiller_vmc.py` 面向 d+p Pfaffian-Jastrow-Gutzwiller 波函数，默认 `gutzwiller_g=1.5`，并默认优化 `g`：
+
+```powershell
+python vmc_project\run_gutzwiller_vmc.py `
+  --lx 6 --ly 6 --n-up 15 --n-down 15 `
+  --t 1 --alpha 0.6 --t-prime -0.2 --U 8 --V 0.8 `
+  --gutzwiller-g 1.2 `
+  --iterations 10 --sr-samples 1000 `
+  --final-samples 5000 `
+  --output results\gutzwiller_U8_V08.json
+```
+
+该入口的命令行初态是 d+p，不提供 `--delta-s`。需要 onsite s 波时使用 `run_vmc.py`。对关键强耦合点应从 d-dominant、p-dominant 和混合初态分别运行，再用独立最终样本比较能量。
+
+## 11. 优化 JSON 的结构与解读
+
+`run_vmc.py` 输出 JSON 的主要对象：
+
+| 字段 | 内容 |
+| --- | --- |
+| `lattice` | 尺寸和边界条件 |
+| `particles` | `n_up,n_down` |
+| `hamiltonian` | `t,alpha,t_prime,U,V,mu` |
+| `active_parameters` | 实际参加 SR 的参数 |
+| `initial_parameters` | 初始变分参数 |
+| `optimized_parameters` | 最终变分参数 |
+| `pairing_phase` | s/d/p 幅度、权重、chirality、标签 |
+| `sr_history` | 每轮能量、误差、接受率、CG、更新后的参数 |
+| `final` | 独立最终采样的能量分解和诊断 |
+| `seed` | 随机种子 |
+
+`energy_standard_error` 是总能量均值的误差近似；每格误差可除以 `Lx*Ly`。当前误差没有自动进行集成自相关时间或 blocking 修正，接受率低或链混合慢时应增大 `sweeps_between_samples` 并用不同种子复核。
+
+`delta_s`、`delta_d` 和 `p_gap` 是试探波函数参数，不是严格多体激发谱隙。辅助 BdG 最小正能量同样只是生成 Pfaffian 核的辅助谱，不应直接当作实验单粒子谱隙。
+
+## 12. s、pₓ、pᵧ 关联函数与长程序
+
+推荐使用 `calculate_sp_pair_correlations.py`。它从优化 JSON 重建波函数并重新采样，同一批构型用于三个通道：
 
 \[
-\Delta_p^2 = \frac{|\Delta_{px,\uparrow}|^2+|\Delta_{py,\uparrow}|^2+
-|\Delta_{px,\downarrow}|^2+|\Delta_{py,\downarrow}|^2}{4},
-\qquad \Delta_d=|\Delta_d|.
+C_{\mathrm{full}}^a(R)=\frac1N\sum_i
+\langle\Delta_a^\dagger(i+R)\Delta_a(i)\rangle,
 \]
 
-主要标签含义如下：
+\[
+C_{\mathrm{eff}}^a(R)=C_{\mathrm{full}}^a(R)-C_{\mathrm{disc}}^a(R),
+\]
 
-| 标签 | 判据概述 |
-| --- | --- |
-| `d-wave` | p 分量数值为零 |
-| `p-wave` | d 分量数值为零 |
-| `d-wave dominant` / `p-wave dominant` | 一方幅度较大，另一方不足共存阈值 |
-| `... with ... coexistence` | 两个通道均存在，较小通道至少达到较大通道的 5% |
-| `mixed p+d (balanced)` | d、p 幅度在 10% 相对平衡阈值内 |
-| `normal/no-pairing` | 两个通道都近似为零 |
+其中 `disc` 是正常 Green 函数构成的 Wick 收缩背景。通道为：
 
-p 波 chirality 使用归一化量
+- `s`：onsite `c_down*c_up`；
+- `px`：上下自旋等自旋 x 键对的平均；
+- `py`：上下自旋等自旋 y 键对的平均。
+
+示例：
+
+```powershell
+python vmc_project\calculate_sp_pair_correlations.py `
+  --input results\u1p5_alpha02.json `
+  --samples 100 `
+  --thermalization-sweeps 80 `
+  --sweeps-between-samples 2 `
+  --origins-per-sample 4 `
+  --tail-min-distance 3.3333333333 `
+  --seed 1520026 `
+  --output-dir results\u1p5_alpha02_correlations `
+  --plot
+```
+
+省略 `--tail-min-distance` 时使用 `min(Lx,Ly)/3`。`origins-per-sample` 控制每个位移随机抽取的平移原点数；提高它可降低原点抽样噪声，但成本近似线性增加。
+
+输出：
+
+```text
+sp_pair_correlations_vs_distance.csv
+sp_pair_correlations_details.json
+sp_pair_correlations_vs_distance.png/.pdf  # Matplotlib 可用
+sp_pair_correlations_vs_distance.svg       # Matplotlib 不可用时
+```
+
+径向误差和长距尾部误差使用保留共享 Monte Carlo 样本协方差的 leave-one-out jackknife。JSON 中的有限尺寸判据为：
+
+1. 有效尾部平台为正；
+2. 平台至少达到 3 个 jackknife 标准误；
+3. 完整四点函数尾部也为正。
+
+`finite_size_long_range_evidence=True` 只能说明该尺寸上存在统计显著的正平台。要判断热力学极限长程序，应对多个 L 比较 `C(r≈L/2)`，或外推 `S_pair(0)/N`。
+
+### 12.1 旧版 p-only 关联
+
+`calculate_p_wave_correlation.py` 计算完整的等时 p 波关联，不扣除 Wick 背景：
+
+```powershell
+python vmc_project\calculate_p_wave_correlation.py `
+  --input results\optimized.json `
+  --samples 500 --origins-per-sample 8 `
+  --output-dir results\p_only
+```
+
+它适合与旧数据兼容；新的物理比较优先使用有效关联脚本。命令中的 `--U/--V/--alpha/...` 覆盖会用旧变分参数在新哈密顿量下重建波函数，但不会重新做 SR，不能替代真正的重新优化。
+
+## 13. 有效配对动量分布
+
+定义为
 
 \[
-\chi_\sigma = \frac{2\operatorname{Im}(\Delta_{px,\sigma}^*\Delta_{py,\sigma})}
+N^{\mathrm{eff}}_{\zeta\text{-pair}}(k)=
+\sum_R e^{+ik\cdot R}C^{\mathrm{eff}}_{\zeta\text{-pair}}(R).
+\]
+
+示例：
+
+```powershell
+python vmc_project\calculate_effective_pair_momentum.py `
+  --input results\u1p5_alpha02.json `
+  --channel s `
+  --samples 300 `
+  --thermalization-sweeps 100 `
+  --sweeps-between-samples 2 `
+  --origins-per-sample 8 `
+  --seed 1520030 `
+  --output-dir results\u1p5_alpha02_s_momentum
+```
+
+可选通道：
+
+| 通道 | 含义 |
+| --- | --- |
+| `s`, `d` | onsite s、最近邻 d |
+| `px_up`, `py_up` | 上自旋分辨 p 分量 |
+| `px_down`, `py_down` | 下自旋分辨 p 分量 |
+| `p_up`, `p_down` | 按优化复向量投影的自旋分辨 p 通道 |
+| `p_average` | 上下自旋 p 通道平均 |
+| `px_average`, `py_average` | 固定方向、上下自旋平均 |
+
+输出：
+
+```text
+effective_pair_momentum_distribution.csv
+effective_pair_correlation_real_space.csv
+effective_pair_momentum_details.json
+effective_pair_momentum_distribution.png
+```
+
+动量 CSV 给出 `(mode_x,mode_y,kx,ky)`、完整项、Wick 背景、有效项和误差。费米子可使用 APBC，但配对场是偶费米子对象，动量网格按周期配对动量 `2*pi*n/L` 输出。
+
+同样，覆盖输入 JSON 中的哈密顿量参数不会重新优化波函数，应只用于控制测试；正式结果应先用目标参数重跑 `run_vmc.py`。
+
+## 14. 多尺寸配对结构因子
+
+先分别优化不同尺寸，并保持物理参数、掺杂定义、边界策略和变分基一致。然后：
+
+```powershell
+python vmc_project\measure_finite_size_pairing.py `
+  --inputs results\L8.json results\L10.json results\L12.json `
+  --samples 1000 `
+  --thermalization-sweeps 150 `
+  --sweeps-between-samples 3 `
+  --pair-draws 64 `
+  --seed 5000 `
+  --output-dir results\finite_size_pairing
+```
+
+`--pair-draws` 是每个样本和通道块随机抽取的有效键对数。小晶格可使用 `--exact-bond-sum`，但成本随键对数量快速增长。
+
+输出包括 `pair_structure_factors.csv/json` 和可选 PNG/PDF。有限尺寸序参量定义为
+
+\[
+m_{\mathrm{pair}}(L)=\sqrt{\max[S_{\mathrm{pair}}(L)/N,0]}.
+\]
+
+真正的长程序需研究 `S_pair/N` 或 `m_pair` 随 `1/L` 的外推，而不是只比较一个尺寸的绝对值。
+
+## 15. U–V 相图
+
+### 15.1 Jastrow d+p 扫描
+
+```powershell
+python vmc_project\scan_uv_phase_diagram.py `
+  --lx 5 --ly 4 --doping 0.2 `
+  --alpha 0.8 --t-prime -0.2 `
+  --u-min 0 --u-max 4 --u-step 0.2 `
+  --v-min 0 --v-max 1 --v-step 0.1 `
+  --output-dir results\uv_jastrow
+```
+
+该入口不含 Gutzwiller 多初态边界解析，适合基线和快速扫描。
+
+### 15.2 推荐的 Gutzwiller 多初态扫描
+
+```powershell
+python vmc_project\scan_uv_gutzwiller_multistart.py `
+  --lx 5 --ly 4 --doping 0.2 `
+  --alpha 0.8 --t-prime -0.2 `
+  --u-min 0 --u-max 4 --u-step 0.2 `
+  --v-min 0 --v-max 1 --v-step 0.1 `
+  --output-dir results\uv_gutzwiller
+```
+
+默认网格是 21×11=231 点。默认 5×4、16 个电子可精确实现 0.2 掺杂。对 `V=0`，该脚本强制 p 波参数和活动坐标为零；对 `V>0` 使用 d+p+Jastrow+Gutzwiller。粗扫后，相边界候选点从混合、纯 d、纯 p 三种初态分别优化，以独立最终采样的最低能量选择结果。
+
+断点恢复：
+
+```powershell
+python vmc_project\scan_uv_gutzwiller_multistart.py `
+  --output-dir results\uv_gutzwiller --resume
+```
+
+只重绘：
+
+```powershell
+python vmc_project\scan_uv_gutzwiller_multistart.py `
+  --output-dir results\uv_gutzwiller --plot-only
+```
+
+不要让不同晶格、掺杂或网格共用同一 `--resume` 目录。
+
+主要输出：
+
+```text
+uv_preliminary.csv
+uv_boundary_candidates.csv
+uv_scan.csv
+uv_phase_diagram.png
+uv_phase_diagram.pdf
+uv_scan_config.json
+```
+
+若 `selection_ambiguous=True`，最低和次低候选态的能量差没有超过联合误差，不能把相标签视为已经解析。应增加边界样本、换种子并扩展初态集合。
+
+## 16. 相标签和能隙定义
+
+代码定义
+
+\[
+\Delta_{p,\sigma}=\sqrt{(|\Delta_{px,\sigma}|^2+|\Delta_{py,\sigma}|^2)/2},
+\]
+
+\[
+\Delta_p=\sqrt{(\Delta_{p,\uparrow}^2+\Delta_{p,\downarrow}^2)/2}.
+\]
+
+s、d、p 权重由三个幅度平方归一化。默认较小通道达到主通道 5% 时，变分参数分类可标记为 coexistence。p chirality 为
+
+\[
+\chi_\sigma=\frac{2\operatorname{Im}(\Delta^*_{px,\sigma}\Delta_{py,\sigma})}
 {|\Delta_{px,\sigma}|^2+|\Delta_{py,\sigma}|^2}.
 \]
 
-若两个自旋扇区均有明显 chirality 且符号相反，输出为 helical p-wave；符号相同则为 chiral p-wave。请注意：这只是从**变分配对参数**得到的分类，不等同于已经计算了拓扑不变量、边界态或完整动力学响应函数。
+这些标签只描述优化参数。若 p_gap 非零但 p 关联尾部不显著，应报告“变分参数中含 p 分量，但未确认 p 波长程序”，不能仅按 `dominant_phase` 宣布真实共存相。
 
-## 11. SR 与采样参数建议
+## 17. 采样与 SR 参数调整
 
-SR 解的是变分参数导数协方差矩阵对应的线性方程。实际计算中最重要的参数是：
+### 17.1 接受率
 
-| 选项 | 建议 |
-| --- | --- |
-| `--sr-samples` | 参数越多、涨落越大时越应提高；先用 500–1000 试跑，再提高到数千 |
-| `--final-samples` | 用于最后能量比较；相边界比较建议显著大于初步扫描值 |
-| `--diagonal-shift` | SR 病态或 CG 不稳定时增大，例如从 `1e-2` 到 `3e-2` 或 `1e-1` |
-| `--learning-rate` | 能量震荡、参数反复撞到上限时减小 |
-| `--max-update-norm` | 保留有限上限以避免单步跳出稳定变分区域 |
-| `--seed` | 不同种子重复运行，用以估计蒙特卡洛与局部极小值不确定性 |
+经验性诊断：
 
-能量误差目前是样本均值的标准误近似，并未实施自相关时间的 binning 修正。若马尔可夫链相关性很强，应增加样本间的 `--sweeps-between-samples`，或在后处理中做 blocking/binning 分析。
+- 接受率约 0.2–0.6 通常较易使用；
+- 低于约 0.15 时应增加热化和样本间 sweeps，并检查 Jastrow/Gutzwiller 是否过强；
+- 很高的接受率不自动表示独立性好，仍需检查构型和能量自相关。
 
-## 12. 常见问题
+该范围不是严格最优标准。强各向异性、接近节点或强投影状态可能自然具有较低接受率。
 
-### 12.1 `doping=0.2` 为什么推荐 5×4 而不是 4×4？
+### 17.2 SR 不稳定
 
-对于自旋平衡的 Pfaffian 扇区，总粒子数需为偶数。4×4 上 20% 空穴掺杂对应 12.8 个电子，无法严格实现；最近的平衡偶数粒子数为 12，对应有效掺杂 0.25。5×4 上有 20 个格点，16 个电子正好对应 0.2 掺杂，并可取 `N_up=N_down=8`。
+如果参数剧烈震荡、CG 残差大或能量频繁跳变：
 
-### 12.2 报错 “requires exact balanced canonical doping”
+1. 增加 `--sr-samples`；
+2. 将 `--diagonal-shift` 从 `0.01` 增到 `0.03` 或 `0.1`；
+3. 降低 `--learning-rate`；
+4. 降低 `--max-update-norm`；
+5. 增加 `--thermalization-sweeps` 和 `--sweeps-between-samples`；
+6. 检查初态是否接近 Pfaffian 节点。
 
-这是新版 Gutzwiller 多初态扫描的有意限制。请修改晶格或掺杂，使 `(1-doping) * Lx * Ly` 是可分成相等自旋数的偶整数；例如使用 `--lx 5 --ly 4 --doping 0.2`。
+### 17.3 全局最优与多种子
 
-### 12.3 `V=0` 时为什么 p 波初值不生效？
+可以并且应该用不同种子和不同初态搜索全局较优解。推荐至少比较：
 
-这是设计要求：推荐扫描在 `V=0` 明确使用 d-only Pfaffian 基底，并且 p 波坐标不参加 SR。请查看输出的 `p_gap`，它应为零。
+- s-dominant、d-dominant、p-dominant 和混合初态中与物理问题相关的子集；
+- 不同 p chirality 初态；
+- 多个 `bdg_mu` 和 Jastrow 初值；
+- 至少 3 个独立随机种子。
 
-### 12.4 如何提高相边界可信度？
+选择标准是独立最终采样的能量及联合误差，而不是 SR 训练轨迹中偶然最低的一轮。若候选能量差小于联合标准误，应报告简并/未解析，而不是强行选相。
 
-提高边界阶段的 `--boundary-sr-samples`、`--boundary-final-samples` 和 `--boundary-iterations`，并用不同 `--seed` 重复扫描。对 `selection_ambiguous=True` 的点，不能只依据单个颜色块判定相界；应报告能量差与联合误差。
+## 18. 性能建议
 
-### 12.5 为什么 `--mu` 没有改变粒子数？
+- 先在 4×4 或小样本下用 `--quick` 验证命令。
+- 10×10 正式关联计算先用 40–100 样本估计耗时，再提高统计量。
+- `origins-per-sample`、`pair-draws` 和关联样本数近似线性增加测量成本。
+- 20×20 的优化和四点函数非常昂贵；构建一体矩阵很快不代表 VMC 采样也快。
+- 长任务为每个参数点使用独立输出路径，避免覆盖。
+- 接受率低时，优先增大样本间 sweeps；单纯增加高度相关的样本数可能低估误差。
 
-因为当前 Metropolis 采样固定 `N_up`、`N_down`。请改变粒子数参数或掺杂参数；若要研究巨正则压缩率，需要实现允许粒子数变化的采样和相应的数目非投影波函数，这不在当前主流程范围内。
+## 19. 常见问题
 
-### 12.6 输出中能量有很小的虚部是否正常？
+### 19.1 输入命令后没有启动
 
-理论上物理能量应为实数。Pfaffian 复数算术和有限采样可留下极小虚部；若虚部接近统计误差或实部的可观比例，应停止解读结果，并检查配对核反对称性、边界相位和 local-energy 实现。
+依次检查：
 
-## 13. 可复现实践
+```powershell
+Get-Location
+Test-Path .\vmc_project\run_vmc.py
+python --version
+python .\vmc_project\run_vmc.py --help
+```
 
-每次正式计算建议：
+如果使用多行 PowerShell 命令，反引号必须在每行末尾且后面没有空格。路径含空格时使用引号。
 
-1. 为每组物理参数使用单独的输出目录；
-2. 保存终端命令、`uv_scan_config.json` 与随机种子；
-3. 保留 `uv_preliminary.csv` 和 `uv_boundary_candidates.csv`，不要只保留相图；
-4. 对关键相界至少以多个种子重跑，并报告能量差、误差和多初态选择结果；
-5. 扩大晶格或改变边界扭转后检查有限尺寸稳定性。
+### 19.2 `python` 不是可识别命令
 
-运行参数的完整权威列表始终以 `--help` 输出为准，因为脚本版本更新后默认值可能变化。
+使用 `py -3`，激活 `.venv`，或填写 `python.exe` 的完整路径。不要只双击 Python 脚本，因为长任务需要终端日志和参数。
+
+### 19.3 `--mu` 为什么不改变填充
+
+因为主流程固定 `N_up,N_down`。改变粒子数或相图脚本的 `--doping`。`GrandCanonicalMetropolisSampler` 存在于底层模块，但不是当前 Pfaffian 主入口的默认工作流。
+
+### 19.4 Matplotlib 不可用
+
+安装：
+
+```powershell
+python -m pip install matplotlib
+```
+
+s/p 关联脚本会自动生成 SVG。有效动量分布的后备图需要 Pillow。有限尺寸结构因子脚本在没有 Matplotlib 时保留 CSV/JSON 并跳过图。
+
+### 19.5 p 波序参量明显偏大
+
+检查是否：
+
+- 初始 p 太大而 SR 轮数不足；
+- `--active` 漏掉 s/d 或 Jastrow，导致 p 吸收其他通道的变分自由度；
+- 只根据 `p_gap` 而没有计算 vertex-subtracted p 关联；
+- 采样数过少或接受率过低；
+- 没有比较 p-only、d-only/s-only 与混合态的最终能量；
+- 边界条件或有限尺寸抬高了某个 p 分量。
+
+### 19.6 关联或动量分布偏小
+
+可能原因包括 Wick 背景被扣除、有限粒子数投影、通道归一化、随机原点数太少、变分态未收敛、真实弱耦合能隙很小，或峰分散到多个动量点。应同时查看 `full`、`disconnected`、`effective`，不要只看一个数。
+
+### 19.7 能量出现虚部
+
+Hermitian 哈密顿量的精确能量应为实数。有限采样和复 Pfaffian 可留下与统计噪声相当的小虚部。若虚部超过误差尺度或长期不随样本增加而下降，应检查配对矩阵反对称性、APBC 相位、节点和 local-energy 比值。
+
+### 19.8 运行很久没有新日志
+
+某些环境会缓冲标准输出。确认进程仍在运行，并检查输出文件是否在结束后一次写入。不要因为暂时无日志就重复启动同一输出路径的任务。
+
+## 20. 可复现性清单
+
+正式结果至少保存：
+
+1. 完整命令；
+2. Python、NumPy、Matplotlib 版本；
+3. 晶格、边界、实际 `N_up,N_down` 和实际掺杂；
+4. `t,alpha,t_prime,U,V,mu`；
+5. 活动参数列表和初始参数；
+6. SR/最终采样设置与随机种子；
+7. 优化 JSON、关联 CSV/JSON，而不只是图片；
+8. 接受率、能量虚部和误差；
+9. 多种子/多初态候选的能量与联合误差；
+10. 至少两个以上尺寸的有限尺寸比较。
+
+## 21. 权威参数与代码验证
+
+脚本更新后，参数默认值可能变化。始终以本机 `--help` 为最终权威：
+
+```powershell
+python vmc_project\run_vmc.py --help
+python vmc_project\run_gutzwiller_vmc.py --help
+python vmc_project\build_finite_size_hamiltonians.py --help
+python vmc_project\calculate_sp_pair_correlations.py --help
+python vmc_project\calculate_effective_pair_momentum.py --help
+python vmc_project\measure_finite_size_pairing.py --help
+python vmc_project\scan_uv_gutzwiller_multistart.py --help
+```
+
+更改核心代码后重新运行测试。`tests/manual_hubbard_small.py` 是计算较重的手工验证脚本，不在自动发现流程中。

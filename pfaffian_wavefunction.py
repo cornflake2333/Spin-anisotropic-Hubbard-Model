@@ -1,4 +1,4 @@
-r"""Pfaffian p+d pairing wavefunction with a density Jastrow factor.
+r"""Pfaffian s+p+d pairing wavefunction with a density Jastrow factor.
 
 Orbital ordering follows ``spin_anisotropic_hubbard.py``:
 
@@ -10,8 +10,9 @@ number-projected variational amplitude is
     Psi(C) = Pf(F_C) exp[-1/2 sum_{i != j} v_ij (n_i-n0)(n_j-n0)].
 
 ``F`` is antisymmetric.  Its equal-spin blocks contain odd-parity p-wave
-triplet pairs and its opposite-spin blocks contain even-parity d-wave singlet
-pairs.  No Gutzwiller projector is applied in this module.
+triplet pairs and its opposite-spin blocks contain on-site s-wave and
+nearest-neighbour d-wave singlet pairs.  No Gutzwiller projector is applied
+in this module.
 """
 
 from __future__ import annotations
@@ -34,13 +35,14 @@ ComplexMatrix = NDArray[np.complex128]
 
 @dataclass(frozen=True)
 class PairingParameters:
-    """Nearest-neighbour p-wave triplet and d-wave singlet amplitudes.
+    """On-site s-wave plus nearest-neighbour p- and d-wave amplitudes.
 
     ``delta_px_up`` and related equal-spin parameters describe the Sz=+1 and
     Sz=-1 triplet components.  Complex values are allowed; for example
     ``delta_py_up=1j*delta_px_up`` gives a chiral px+i*py component.
     """
 
+    delta_s: complex = 0.0
     delta_d: complex = 0.0
     delta_px_up: complex = 0.0
     delta_py_up: complex = 0.0
@@ -57,7 +59,7 @@ def _add_antisymmetric(
 
 
 class PairingMatrixBuilder:
-    """Construct the p+d gap matrix and an optional long-range BdG pair kernel."""
+    """Construct the s+p+d gap matrix and an optional long-range BdG pair kernel."""
 
     def __init__(self, lattice: SquareLattice, parameters: PairingParameters) -> None:
         self.lattice = lattice
@@ -82,6 +84,17 @@ class PairingMatrixBuilder:
         """
         n = self.lattice.n_sites
         gap = np.zeros((2 * n, 2 * n), dtype=np.complex128)
+
+        # On-site even-parity spin singlet.  The reversed spin ordering is
+        # supplied by antisymmetry of the gap matrix.
+        for site in range(n):
+            _add_antisymmetric(
+                gap,
+                self.orbital(site, "up"),
+                self.orbital(site, "down"),
+                self.parameters.delta_s,
+            )
+
         p_up = {"x": self.parameters.delta_px_up,
                 "y": self.parameters.delta_py_up}
         p_down = {"x": self.parameters.delta_px_down,

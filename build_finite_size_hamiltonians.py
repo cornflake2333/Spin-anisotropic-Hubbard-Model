@@ -40,6 +40,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--V", type=float, default=1.0)
     parser.add_argument("--mu", type=float, default=0.0)
     parser.add_argument(
+        "--onsite-only",
+        action="store_true",
+        help="force t_prime=0 and V=0 while retaining NN hopping and onsite U",
+    )
+
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path("finite_size_hamiltonians"),
@@ -52,6 +58,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     return parser
 
+
+def model_parameters_from_args(args: argparse.Namespace) -> ModelParameters:
+    """Apply the requested extended or onsite-only Hamiltonian convention."""
+    return ModelParameters(
+        t=args.t,
+        alpha=args.alpha,
+        t_prime=0.0 if args.onsite_only else args.t_prime,
+        U=args.U,
+        V=0.0 if args.onsite_only else args.V,
+        mu=args.mu,
+    )
 
 def _nonzero_count(matrix: list[list[float]]) -> int:
     return int(np.count_nonzero(np.asarray(matrix, dtype=float)))
@@ -70,6 +87,8 @@ def hamiltonian_summary(
         "bc_y": lattice.bc_y,
         "nearest_neighbour_bonds": len(list(lattice.positive_bonds())),
         "next_nearest_neighbour_bonds": len(list(lattice.next_nearest_bonds())),
+        "active_next_nearest_hopping_bonds": 0 if parameters.t_prime == 0.0 else len(list(lattice.next_nearest_bonds())),
+        "same_spin_nn_interaction_active": parameters.V != 0.0,
         "kinetic_up_nonzero": _nonzero_count(hamiltonian.kinetic_up),
         "kinetic_down_nonzero": _nonzero_count(hamiltonian.kinetic_down),
         "hopping": {
@@ -105,18 +124,21 @@ def save_one_body_data(
         ],
         dtype=np.int64,
     )
-    nnn_bonds = np.asarray(
-        [
-            (
-                bond.source,
-                bond.target,
-                bond.phase,
-                int(bond.crosses_boundary),
-            )
-            for bond in lattice.next_nearest_bonds()
-        ],
-        dtype=np.int64,
-    )
+    if hamiltonian.parameters.t_prime == 0.0:
+        nnn_bonds = np.empty((0, 4), dtype=np.int64)
+    else:
+        nnn_bonds = np.asarray(
+            [
+                (
+                    bond.source,
+                    bond.target,
+                    bond.phase,
+                    int(bond.crosses_boundary),
+                )
+                for bond in lattice.next_nearest_bonds()
+            ],
+            dtype=np.int64,
+        )
     np.savez_compressed(
         path,
         kinetic_up=np.asarray(hamiltonian.kinetic_up, dtype=float),
@@ -128,14 +150,7 @@ def save_one_body_data(
 
 
 def run(args: argparse.Namespace) -> dict[str, object]:
-    parameters = ModelParameters(
-        t=args.t,
-        alpha=args.alpha,
-        t_prime=args.t_prime,
-        U=args.U,
-        V=args.V,
-        mu=args.mu,
-    )
+    parameters = model_parameters_from_args(args)
     hamiltonians = build_standard_size_hamiltonians(
         parameters=parameters,
         sizes=args.sizes,
@@ -155,10 +170,14 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         print(
             f"built {size}x{size}: N={hamiltonian.lattice.n_sites}, "
             f"NN={summary['nearest_neighbour_bonds']}, "
-            f"NNN={summary['next_nearest_neighbour_bonds']}"
+            f"active NNN={summary['active_next_nearest_hopping_bonds']}"
         )
 
     payload: dict[str, object] = {
+        "model_variant": (
+            "onsite-only (V=0, t_prime=0)"
+            if args.onsite_only else "extended Hubbard"
+        ),
         "model": {
             "t": parameters.t,
             "alpha": parameters.alpha,

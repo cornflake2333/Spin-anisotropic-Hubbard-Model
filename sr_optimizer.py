@@ -34,6 +34,8 @@ RealVector = NDArray[np.float64]
 RealMatrix = NDArray[np.float64]
 
 SUPPORTED_PARAMETERS = (
+    "delta_s_real",
+    "delta_s_imag",
     "delta_d_real",
     "delta_d_imag",
     "delta_px_up_real",
@@ -68,6 +70,7 @@ GUTZWILLER_ACTIVE_PARAMETERS = DEFAULT_ACTIVE_PARAMETERS + ("gutzwiller_g",)
 class VariationalParameters:
     """The p+d Pfaffian, Jastrow, and onsite Gutzwiller parameters."""
 
+    delta_s: complex = 0.0
     delta_d: complex = 0.4
     delta_px_up: complex = 0.2
     delta_py_up: complex = 0.2j
@@ -123,6 +126,7 @@ class VariationalWavefunctionFactory:
         pairing = PairingMatrixBuilder(
             self.lattice,
             PairingParameters(
+                delta_s=parameters.delta_s,
                 delta_d=parameters.delta_d,
                 delta_px_up=parameters.delta_px_up,
                 delta_py_up=parameters.delta_py_up,

@@ -68,6 +68,7 @@ def _parameters_from_payload(payload: dict[str, object]) -> VariationalParameter
     if not isinstance(values, dict):
         raise ValueError("input JSON has no optimized_parameters object")
     return VariationalParameters(
+        delta_s=_decode_complex(values.get("delta_s", 0.0)),
         delta_d=_decode_complex(values["delta_d"]),
         delta_px_up=_decode_complex(values["delta_px_up"]),
         delta_py_up=_decode_complex(values["delta_py_up"]),
